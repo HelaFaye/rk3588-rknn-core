@@ -83,7 +83,7 @@ Built by `prepare-test-assets.sh` into `assets/bin/`. They operate on
 | `src/dma_token_lookup_test.c` | DMA-token vs handle lookup; stale-token rejection |
 | `src/submit_validation_test.c` | Submit path and invalid task-range rejection |
 | `src/gem_destroy_release_test.c` | MEM_DESTROY / release lifetime |
-| `src/mem_sync_stress_test.c` | MEM_SYNC tolerance (over-range / zero-length) + concurrency stress |
+| `src/mem_sync_stress_test.c` | MEM_SYNC validation (over-range rejected, zero-length no-op) + concurrency stress |
 | `src/dma_fence_shim.c` | `LD_PRELOAD` ioctl shim to observe dma_fence signalling |
 | `src/rknn_create_mem_demo.cpp` | Source of the `rknn_create_mem_demo` graph workload |
 

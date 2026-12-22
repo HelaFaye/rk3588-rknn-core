@@ -1,5 +1,10 @@
 /*
- * MEM_SYNC tolerance + concurrency stress for RKNPU (PR #5 / merged 5d65058).
+ * MEM_SYNC validation + concurrency stress for RKNPU.
+ *
+ * Contract since a6bcdb1 (strict validation) and 6ba570b (empty ranges):
+ * a nonempty range must lie inside the object. On a cacheable (or imported)
+ * mapped object, a zero-length range with valid flags and offset <= object
+ * size is a successful no-op. The objects created here are cacheable.
  *
  * Edge cases:
  *   must=1  -> call must return 0
@@ -31,19 +36,30 @@
 static atomic_int failures;
 static atomic_long ops_done;
 
+/*
+ * Open the render node whose DRM driver is "rknpu". On RK3588 boards another
+ * render node (for example the Mali GPU) can come first.
+ */
 static int open_dev(void)
 {
-	const char *paths[] = { "/dev/dri/renderD128", "/dev/dri/renderD129" };
+	char path[32];
 	int fd;
 
-	for (size_t i = 0; i < sizeof(paths) / sizeof(paths[0]); i++) {
-		fd = open(paths[i], O_RDWR | O_CLOEXEC);
-		if (fd >= 0) {
-			printf("render=%s fd=%d\n", paths[i], fd);
+	for (int minor = 128; minor < 192; minor++) {
+		char name[32] = { 0 };
+		struct drm_version version = { .name_len = sizeof(name) - 1, .name = name };
+
+		snprintf(path, sizeof(path), "/dev/dri/renderD%d", minor);
+		fd = open(path, O_RDWR | O_CLOEXEC);
+		if (fd < 0)
+			continue;
+		if (ioctl(fd, DRM_IOCTL_VERSION, &version) == 0 && strcmp(name, "rknpu") == 0) {
+			printf("render=%s fd=%d\n", path, fd);
 			return fd;
 		}
+		close(fd);
 	}
-	printf("open render node failed: %s\n", strerror(errno));
+	printf("no rknpu render node found under /dev/dri\n");
 	return -1;
 }
 
@@ -96,12 +112,12 @@ static void run_edges(int fd, uint32_t obj_size)
 	const struct edge edges[] = {
 		{ "valid TO_DEVICE", RKNPU_MEM_SYNC_TO_DEVICE, 0, obj_size, 1 },
 		{ "valid TO|FROM", RKNPU_MEM_SYNC_TO_DEVICE | RKNPU_MEM_SYNC_FROM_DEVICE, 0, obj_size, 1 },
-		{ "over-range clamp (issue#4)", RKNPU_MEM_SYNC_TO_DEVICE, 0, obj_size * 2, 1 },
-		{ "over-range FROM_DEVICE", RKNPU_MEM_SYNC_FROM_DEVICE, 0, obj_size * 2, 1 },
-		{ "over-range with offset", RKNPU_MEM_SYNC_TO_DEVICE, 0x1000, obj_size, 1 },
+		{ "over-range TO_DEVICE", RKNPU_MEM_SYNC_TO_DEVICE, 0, obj_size * 2, 0 },
+		{ "over-range FROM_DEVICE", RKNPU_MEM_SYNC_FROM_DEVICE, 0, obj_size * 2, 0 },
+		{ "over-range with offset", RKNPU_MEM_SYNC_TO_DEVICE, 0x1000, obj_size, 0 },
 		{ "zero-length (offset 0)", RKNPU_MEM_SYNC_TO_DEVICE, 0, 0, 1 },
-		{ "offset==size, size 0", RKNPU_MEM_SYNC_FROM_DEVICE, obj_size, 0, -1 },
-		{ "offset==size, size>0", RKNPU_MEM_SYNC_TO_DEVICE, obj_size, 0x1000, -1 },
+		{ "offset==size, size 0", RKNPU_MEM_SYNC_FROM_DEVICE, obj_size, 0, 1 },
+		{ "offset==size, size>0", RKNPU_MEM_SYNC_TO_DEVICE, obj_size, 0x1000, 0 },
 		{ "offset beyond size", RKNPU_MEM_SYNC_TO_DEVICE, obj_size + 0x1000, 0x1000, 0 },
 		{ "flags==0", 0, 0, obj_size, 0 },
 		{ "invalid flags bit", 0x8, 0, obj_size, 0 },
@@ -167,8 +183,9 @@ static void *hammer(void *p)
 		}
 		if (sync_obj(a->fd, c.obj_addr, RKNPU_MEM_SYNC_TO_DEVICE, 0, size))
 			note("sync-valid", errno);
-		if (sync_obj(a->fd, c.obj_addr, RKNPU_MEM_SYNC_FROM_DEVICE, 0, size * 2))
-			note("sync-overrange", errno);
+		/* over-range must be rejected (strict validation since a6bcdb1) */
+		if (sync_obj(a->fd, c.obj_addr, RKNPU_MEM_SYNC_FROM_DEVICE, 0, size * 2) == 0)
+			note("sync-overrange-unexpected-ok", 0);
 		if (sync_obj(a->fd, c.obj_addr, RKNPU_MEM_SYNC_TO_DEVICE, 0, 0))
 			note("sync-zero", errno);
 		/* bad offset must never succeed */
