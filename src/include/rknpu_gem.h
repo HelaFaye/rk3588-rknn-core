@@ -104,7 +104,7 @@ static inline bool rknpu_gem_token_is_valid(u64 token)
 static inline bool rknpu_gem_sync_is_valid(u32 flags, u64 offset, u64 size,
 					    size_t object_size)
 {
-	if (!flags || (flags & ~RKNPU_MEM_SYNC_MASK) || !size)
+	if (!flags || (flags & ~RKNPU_MEM_SYNC_MASK))
 		return false;
 
 	return offset <= object_size && size <= object_size - offset;
