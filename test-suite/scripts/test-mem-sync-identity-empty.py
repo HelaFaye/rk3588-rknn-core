@@ -12,7 +12,16 @@ root=Path(__file__).resolve().parents[2]
 repo=Path(__file__).resolve().parents[2]
 _tmp=tempfile.TemporaryDirectory(prefix="rknpu-regression-")
 out=Path(_tmp.name)
-source=(Path(sys.argv[1]) if len(sys.argv)>1 else repo/'src/rknpu_gem.c').read_text()
+source_path=Path(sys.argv[1]) if len(sys.argv)>1 else repo/'src/rknpu_gem.c'
+source=source_path.read_text()
+# Use the production validator, not a copy: take rknpu_gem_sync_is_valid()
+# from the rknpu_gem.h next to the source under test (or this checkout's).
+header_path=source_path.parent/'include/rknpu_gem.h'
+if not header_path.is_file():
+    header_path=repo/'src/include/rknpu_gem.h'
+header=header_path.read_text()
+start=header.index('static inline bool rknpu_gem_sync_is_valid(')
+validator=header[start:header.index('\n}\n',start)+3]
 fn=source[source.index('int rknpu_gem_sync_ioctl('):source.index('MODULE_IMPORT_NS("DMA_BUF")')]
 stats=sorted(set(re.findall(r'RKNPU_MEM_STAT_\w+',fn)))
 prefix=r'''
@@ -21,6 +30,7 @@ prefix=r'''
 #include <stdlib.h>
 #include <stdio.h>
 #include <errno.h>
+typedef uint32_t u32;
 typedef uint64_t u64;
 #define unlikely(x) (x)
 #define RKNPU_MEM_SYNC_TO_DEVICE 1
@@ -52,10 +62,7 @@ static u64 ktime_get_ns(void) {return 0;}
 static void rknpu_mem_stat_add(struct rknpu_device *d,int stat,u64 n) {(void)d;(void)stat;(void)n;}
 static struct rknpu_gem_object *rknpu_gem_object_find_token(struct drm_device *d,struct drm_file *f,u64 t) {(void)d;(void)f;(void)t;return lookup;}
 static void rknpu_gem_object_put(struct drm_gem_object *o) {(void)o;puts_count++;}
-static bool rknpu_gem_sync_is_valid(unsigned int flags,u64 offset,u64 size,size_t object_size) {
-    if(!flags || (flags & ~RKNPU_MEM_SYNC_MASK) || !size) return false;
-    return offset<=object_size && size<=object_size-offset;
-}
+@@RKNPU_GEM_SYNC_IS_VALID@@
 // Linux v6.18 drm_prime.c helper: ops identity gates the GEM dereference.
 static bool drm_gem_is_prime_exported_dma_buf(struct drm_device *dev,struct dma_buf *dma_buf) {
     struct drm_gem_object *obj=dma_buf->priv;
@@ -109,7 +116,7 @@ int main(int argc,char **argv) {
 }
 '''
 cpp=out/'sync_regression.c'
-cpp.write_text(prefix+'\nenum {'+','.join(stats)+'};\n'+fn+main)
+cpp.write_text(prefix.replace('@@RKNPU_GEM_SYNC_IS_VALID@@',validator)+'\nenum {'+','.join(stats)+'};\n'+fn+main)
 subprocess.run([os.getenv('CC','cc'),'-std=c11','-O1','-g','-fsanitize=address,undefined','-fno-omit-frame-pointer',str(cpp),'-o',str(out/'sync_regression')],check=True)
 results=[];failures=0
 for case in range(19):
